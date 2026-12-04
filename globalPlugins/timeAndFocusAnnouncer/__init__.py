@@ -48,14 +48,17 @@ SOUNDPACKS = [
     ("marimba", "12. Soft Acoustic Marimba", "marimba.wav"),
 ]
 
-PULSE_INTERVALS = [1, 3, 5, 10, 60]
-PULSE_LABELS = ["Every 1 second (Continuous clock)", "Every 3 seconds", "Every 5 seconds", "Every 10 seconds", "Every 60 seconds (Minute pulse)"]
+PULSE_INTERVALS = [1, 3, 5, 10, 30, 60]
+CUSTOM_PULSE_LABEL = "Custom (choose 1 to 60 seconds)"
+PULSE_LABELS = ["Every 1 second (Continuous clock)", "Every 3 seconds", "Every 5 seconds", "Every 10 seconds", "Every 30 seconds", "Every 60 seconds (Minute pulse)"]
+CUSTOM_PULSE_INDEX = len(PULSE_INTERVALS)  # the Custom choice comes after the ready-made ones
 
 CONFIG_SECTION = "timeAndFocusAnnouncer"
 config.conf.spec[CONFIG_SECTION] = {
     "intervalMinutes": "integer(default=0)",
     "invertSpinKeys": "boolean(default=false)",
     "announceWhenLocked": "boolean(default=false)",
+    "bellWithTicks": "boolean(default=false)",
     "format24Hour": "boolean(default=false)",
     "enableGreetings": "boolean(default=true)",
     "includeDateInPeriodic": "boolean(default=false)",
@@ -63,6 +66,7 @@ config.conf.spec[CONFIG_SECTION] = {
     "batteryOnManualPress": "boolean(default=false)",
     "chimeOnlyMode": "boolean(default=false)",
     "suppressOnFullscreen": "boolean(default=true)",
+    "suppressClockPulseOnFullscreen": "boolean(default=true)",
     "soundPack": "string(default='crystal')",
     "customBellPath": "string(default='')",
     "scheduleEnabled": "boolean(default=false)",
@@ -82,6 +86,7 @@ config.conf.spec[CONFIG_SECTION] = {
     "healthReminderType": "integer(default=0)",
     "clockPulseEnabled": "boolean(default=false)",
     "clockPulseIntervalSecs": "integer(default=1)",
+    "clockPulseCustom": "boolean(default=false)",
     "tickSound": "string(default=standard)",
     "timerContinuousTick": "boolean(default=true)",
 }
@@ -277,11 +282,92 @@ def playActiveBell(override_path=None):
     if isSilentForLock():
         return
     path = override_path or getResolvedBellPath()
+    global _bellBusyUntil
+    _bellBusyUntil = max(_bellBusyUntil, time.monotonic() + _bellDurationSecs(path))
+    # With the option "Play the bell even while the ambient clock or a timer is ticking",
+    # every bell keeps the ticks quiet while it plays, so the sounds never overlap.
+    if _bellWithTicksOn() and _ambientActive():
+        pauseTicksForBell(path)
     try:
         if os.path.exists(path):
             nvwave.playWaveFile(path, asynchronous=True)
     except Exception:
         pass
+
+# --- Bell together with ticks -------------------------------------------------------
+# When the option "Play the bell even while the ambient clock or a timer is ticking" is on,
+# the ticks pause briefly so the bell and the ticks never overlap.
+TICK_PAUSE_LEAD_MS = 150      # quiet time before the bell, so a tick that is playing can finish
+TICK_PAUSE_AFTER_MS = 300     # quiet time after the bell
+_tickPausedUntil = 0.0
+
+def _ambientActive():
+    """True while the ambient clock or a countdown timer with continuous ticking is running."""
+    cfg = _cfg()
+    return bool(cfg.get("clockPulseEnabled", False) or (_countdownActive and cfg.get("timerContinuousTick", True)))
+
+def _bellWithTicksOn():
+    return bool(_cfg().get("bellWithTicks", False))
+
+def _bellDurationSecs(path):
+    try:
+        import wave
+        with wave.open(path) as w:
+            return w.getnframes() / float(w.getframerate())
+    except Exception:
+        return 3.0
+
+def pauseTicksForBell(path=None, extra_ms=0):
+    global _tickPausedUntil
+    path = path or getResolvedBellPath()
+    secs = (extra_ms + TICK_PAUSE_LEAD_MS) / 1000.0 + _bellDurationSecs(path) + TICK_PAUSE_AFTER_MS / 1000.0
+    _tickPausedUntil = time.monotonic() + secs
+
+# --- Two bells at the same moment: one after the other -----------------------------------
+_bellBusyUntil = 0.0
+
+def _reserveBellSlot(path, lead_ms=0):
+    """Reserve the bell sound for an automatic bell.
+
+    If another bell is still playing or already booked, the new bell waits for it to finish.
+    Returns how many milliseconds to wait before starting (not counting lead_ms).
+    """
+    global _bellBusyUntil
+    now = time.monotonic()
+    waitSecs = _bellBusyUntil - now
+    waitSecs = waitSecs + 0.1 if waitSecs > 0.05 else 0.0
+    _bellBusyUntil = now + waitSecs + lead_ms / 1000.0 + _bellDurationSecs(path)
+    return int(waitSecs * 1000)
+
+def _playBellAfterOthers(path=None):
+    """Play an automatic bell, after any bell that is still playing. Returns the wait in ms."""
+    path = path or getResolvedBellPath()
+    wait = _reserveBellSlot(path)
+    if wait:
+        wx.CallLater(wait, playActiveBell, path)
+    else:
+        playActiveBell(path)
+    return wait
+
+def startBellForAnnouncement(override_path=None, automatic=False):
+    """Play the bell for an announcement.
+
+    Returns how many milliseconds to wait before speaking, or None when the bell stays
+    muted because ticks are running and the option to play the bell with ticks is off.
+    Automatic bells (periodic announcements) wait for any bell that is still playing.
+    """
+    path = override_path or getResolvedBellPath()
+    if not _ambientActive():
+        if automatic:
+            return BELL_DELAY_MS + _playBellAfterOthers(path)
+        playActiveBell(override_path)
+        return BELL_DELAY_MS
+    if _bellWithTicksOn():
+        wait = _reserveBellSlot(path, TICK_PAUSE_LEAD_MS) if automatic else 0
+        pauseTicksForBell(path, extra_ms=wait)
+        wx.CallLater(wait + TICK_PAUSE_LEAD_MS, playActiveBell, override_path)
+        return wait + TICK_PAUSE_LEAD_MS + BELL_DELAY_MS
+    return None
 
 def getTickPath():
     try:
@@ -297,6 +383,8 @@ def getTickPath():
 
 def playTick():
     if isSilentForLock():
+        return
+    if time.monotonic() < _tickPausedUntil:
         return
     try:
         path = getTickPath()
@@ -333,7 +421,7 @@ def syncClockPulse():
 def _onClockPulseTick(event):
     if not _cfg()["clockPulseEnabled"] or _timerBlocksClockPulse() or _timerFinalCountdownActive():
         return
-    if _cfg()["suppressOnFullscreen"] and isForegroundFullscreen():
+    if _cfg()["suppressClockPulseOnFullscreen"] and isForegroundFullscreen():
         return
     playTick()
 
@@ -369,17 +457,95 @@ def getBatterySummary(mode="critical", explain_critical=False):
         pass
     return ", Battery status is not available" if mode == "test" else ""
 
-def isForegroundFullscreen():
-    try:
-        hwnd = winUser.getForegroundWindow()
-        if not hwnd or hwnd == winUser.getDesktopWindow() or hwnd == winUser.getShellWindow():
-            return False
-        rect = winUser.getWindowRect(hwnd)
-        screen_w = winUser.user32.GetSystemMetrics(0)
-        screen_h = winUser.user32.GetSystemMetrics(1)
-        return ((rect[2] - rect[0]) >= screen_w and (rect[3] - rect[1]) >= screen_h)
-    except Exception:
+# --- Do not disturb: full screen apps, games and presentations -------------------------
+# Windows' own "notification state" values (SHQueryUserNotificationState):
+#   2 = a full screen app is running or presentation settings are on
+#   3 = a Direct3D full screen app (game) is running
+#   4 = presentation mode
+_BUSY_NOTIFICATION_STATES = (2, 3, 4)
+_SHELL_WINDOW_CLASSES = ("progman", "workerw", "shell_traywnd", "shell_secondarytraywnd")
+_WS_CAPTION = 0x00C00000
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", ctypes.c_uint32),
+    ]
+
+def _windowCoversMonitor(win, mon, hasCaption, className):
+    """True when a window fills its whole monitor like a full screen window does.
+
+    A normal maximized window has a title bar and is not full screen, and the desktop
+    and taskbar windows are skipped. win and mon are (left, top, right, bottom).
+    """
+    if className.lower() in _SHELL_WINDOW_CLASSES:
         return False
+    if hasCaption:
+        return False
+    return win[0] <= mon[0] and win[1] <= mon[1] and win[2] >= mon[2] and win[3] >= mon[3]
+
+def _userNotificationState():
+    """Windows' own state: is a full screen app, game or presentation running?"""
+    try:
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+        shell32.SHQueryUserNotificationState.restype = ctypes.c_long
+        state = ctypes.c_int(0)
+        if shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0:
+            return state.value
+    except Exception:
+        log.debug("Time and Focus Announcer: could not read the Windows notification state", exc_info=True)
+    return None
+
+def _foregroundCoversItsMonitor():
+    """Backup check: the active window fills the whole monitor it is on (any monitor)."""
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+        user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        user32.MonitorFromWindow.restype = ctypes.c_void_p
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        hMon = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not hMon or not user32.GetMonitorInfoW(hMon, ctypes.byref(info)):
+            return False
+        cls = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls, 256)
+        style = user32.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF  # GWL_STYLE
+        hasCaption = (style & _WS_CAPTION) == _WS_CAPTION
+        mon = info.rcMonitor
+        return _windowCoversMonitor(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (mon.left, mon.top, mon.right, mon.bottom),
+            hasCaption, cls.value
+        )
+    except Exception:
+        log.debug("Time and Focus Announcer: full screen window check failed", exc_info=True)
+        return False
+
+def isForegroundFullscreen():
+    """True while a full screen app, game or presentation is active (do not disturb)."""
+    state = _userNotificationState()
+    if state in _BUSY_NOTIFICATION_STATES:
+        log.debug(f"Time and Focus Announcer: do not disturb, Windows reports a full screen app (state {state})")
+        return True
+    if _foregroundCoversItsMonitor():
+        log.debug("Time and Focus Announcer: do not disturb, the active window fills the monitor")
+        return True
+    return False
 
 def getUptimeReport():
     now_sec = time.time()
@@ -459,26 +625,25 @@ def announceTime(override_bell=None, override_24=None, override_greetings=None, 
         return
     if is_periodic and isSilentForLock():
         return
+    if is_periodic and _cfg()["suppressOnFullscreen"] and isForegroundFullscreen():
+        return
 
     is_chime_only = override_chime_only if override_chime_only is not None else _cfg().get("chimeOnlyMode", False)
 
     if is_periodic and is_chime_only:
-        playActiveBell(override_bell)
+        if _ambientActive() and not _bellWithTicksOn():
+            _playBellAfterOthers(override_bell)
+        else:
+            startBellForAnnouncement(override_bell, automatic=True)
         return
 
-    is_clock_pulse_on = _cfg().get("clockPulseEnabled", False)
-    is_timer_running = _countdownActive and _cfg().get("timerContinuousTick", True)
-
-    # The bell is muted whenever the ambient clock or a ticking countdown timer
-    # is running. This now applies to periodic announcements as well as manual ones.
-    is_ambient_active = is_clock_pulse_on or is_timer_running
-    should_play_bell = not is_ambient_active
-    if should_play_bell:
-        playActiveBell(override_bell)
-    elif not is_periodic:
-        playTick()
-
-    delay = BELL_DELAY_MS if should_play_bell else 0
+    # The bell is muted while the ambient clock or a ticking countdown timer is running,
+    # unless the option to play the bell with ticks is on (then the ticks pause briefly).
+    delay = startBellForAnnouncement(override_bell, automatic=is_periodic)
+    if delay is None:
+        if not is_periodic:
+            playTick()
+        delay = 0
 
     def doSpeech():
         text = buildTimeSentence(
@@ -506,13 +671,10 @@ def announceTime(override_bell=None, override_24=None, override_greetings=None, 
         doSpeech()
 
 def announceDate():
-    is_timer_running = (_countdownActive and _cfg().get("timerContinuousTick", True)) or _cfg().get("clockPulseEnabled", False)
-    if not is_timer_running:
-        playActiveBell()
-    else:
+    delay = startBellForAnnouncement()
+    if delay is None:
         playTick()
-
-    delay = BELL_DELAY_MS if not is_timer_running else 0
+        delay = 0
 
     def doSpeech():
         now = datetime.datetime.now()
@@ -524,13 +686,10 @@ def announceDate():
         doSpeech()
 
 def announcePrecisionSeconds():
-    is_timer_running = (_countdownActive and _cfg().get("timerContinuousTick", True)) or _cfg().get("clockPulseEnabled", False)
-    if not is_timer_running:
-        playActiveBell()
-    else:
+    delay = startBellForAnnouncement()
+    if delay is None:
         playTick()
-
-    delay = BELL_DELAY_MS if not is_timer_running else 0
+        delay = 0
 
     def doSpeech():
         now = datetime.datetime.now()
@@ -592,9 +751,17 @@ def _onCountdownTick(event):
         _countdownActive = False
         syncClockPulse()
         _countdownTimerObj.Stop()
-        playActiveBell(DEFAULT_BELL)
+        speakDelay = 600
+        if _bellWithTicksOn() and _cfg().get("clockPulseEnabled", False):
+            # The ambient clock is back on: pause its ticks so the finish bell is heard alone.
+            wait = _reserveBellSlot(DEFAULT_BELL, TICK_PAUSE_LEAD_MS)
+            pauseTicksForBell(DEFAULT_BELL, extra_ms=wait)
+            wx.CallLater(wait + TICK_PAUSE_LEAD_MS, playActiveBell, DEFAULT_BELL)
+            speakDelay += wait + TICK_PAUSE_LEAD_MS
+        else:
+            speakDelay += _playBellAfterOthers(DEFAULT_BELL)
         if not isSilentForLock():
-            wx.CallLater(600, lambda: ui.message("Time is up! Your countdown timer has finished."))
+            wx.CallLater(speakDelay, lambda: ui.message("Time is up! Your countdown timer has finished."))
 
 def stopCountdown():
     global _countdownActive, _countdownTimerObj, _timerRemainingSecs
@@ -609,14 +776,25 @@ def stopCountdown():
         ui.message("No active timer running.")
 
 def _pomodoroBellAllowed():
-    # While the ambient clock is on, focus session alerts are speech only (no bell).
-    return not _cfg().get("clockPulseEnabled", False)
+    # While the ambient clock is on, focus session alerts are speech only (no bell),
+    # unless the option to play the bell with ticks is on.
+    return (not _cfg().get("clockPulseEnabled", False)) or _bellWithTicksOn()
 
-def _speakAfterBell(bell_played, delay_ms, text):
+def _playPomodoroBell():
+    """Play the Pomodoro bell. Returns how many extra milliseconds to wait before speaking."""
+    path = getResolvedBellPath()
+    if _ambientActive() and _bellWithTicksOn():
+        wait = _reserveBellSlot(path, TICK_PAUSE_LEAD_MS)
+        pauseTicksForBell(path, extra_ms=wait)
+        wx.CallLater(wait + TICK_PAUSE_LEAD_MS, playActiveBell)
+        return wait + TICK_PAUSE_LEAD_MS
+    return _playBellAfterOthers(path)
+
+def _speakAfterBell(bell_played, delay_ms, text, extra_ms=0):
     if isSilentForLock():
         return
     if bell_played:
-        wx.CallLater(delay_ms, lambda: ui.message(text))
+        wx.CallLater(delay_ms + extra_ms, lambda: ui.message(text))
     else:
         ui.message(text)
 
@@ -657,11 +835,12 @@ def startPomodoroWithCustom(f_h, f_m, f_s, b_h, b_m, b_s):
         _pomodoroTimerObj.Bind(wx.EVT_TIMER, _onPomodoroTick)
     _pomodoroTimerObj.Start(1000)
     bell_on = _pomodoroBellAllowed()
+    bell_extra = 0
     if bell_on:
-        playActiveBell()
+        bell_extra = _playPomodoroBell()
 
     f_text = _durationText(f_h, f_m, f_s, "25 minutes")
-    _speakAfterBell(bell_on, 350, f"Pomodoro focus session started for {f_text}.")
+    _speakAfterBell(bell_on, 350, f"Pomodoro focus session started for {f_text}.", bell_extra)
 
 def stopPomodoroSession():
     global _pomodoroActive, _pomodoroTimerObj
@@ -707,18 +886,19 @@ def _onPomodoroTick(event):
     _pomodoroRemainingSecs -= 1
     if _pomodoroRemainingSecs <= 0:
         bell_on = _pomodoroBellAllowed()
+        bell_extra = 0
         if bell_on:
-            playActiveBell()
+            bell_extra = _playPomodoroBell()
         cfg = _cfg()
         if not _pomodoroIsBreak:
             _pomodoroIsBreak = True
             _pomodoroRemainingSecs = _breakTotalSecs(cfg)
             b_text = _durationText(cfg.get("breakHours", 0), cfg.get("breakMinutes", 5), cfg.get("breakSeconds", 0), "5 minutes")
-            _speakAfterBell(bell_on, 600, f"Focus complete! Take a break for {b_text}.")
+            _speakAfterBell(bell_on, 600, f"Focus complete! Take a break for {b_text}.", bell_extra)
         else:
             _pomodoroIsBreak = False
             _pomodoroRemainingSecs = _focusTotalSecs(cfg)
-            _speakAfterBell(bell_on, 600, "Break finished! Ready for next focus session.")
+            _speakAfterBell(bell_on, 600, "Break finished! Ready for next focus session.", bell_extra)
 
 def setupSpinCtrl(spin_ctrl, label_name):
     """Name a number box and apply the arrow key direction chosen in Advanced settings.
@@ -751,11 +931,38 @@ def setupSpinCtrl(spin_ctrl, label_name):
         event.Skip()
     spin_ctrl.Bind(wx.EVT_CHAR_HOOK, onSpinKey)
 
+def _capturePreviousForegroundWindow():
+    """Capture the foreground window handle right before opening an add-on dialog."""
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        return user32.GetForegroundWindow()
+    except Exception:
+        return None
+
+def _restorePreviousForegroundWindow(hwnd):
+    """Restore OS focus to the window (e.g., Desktop or active app) that had focus before the dialog opened."""
+    if not hwnd:
+        return
+    def _doRestore():
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.IsWindow.argtypes = [ctypes.c_void_p]
+            user32.IsWindow.restype = ctypes.c_int
+            user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+            user32.SetForegroundWindow.restype = ctypes.c_int
+            if user32.IsWindow(hwnd):
+                user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+    wx.CallLater(60, _doRestore)
+
 class PrecisionCountdownDialog(wx.Dialog):
     _instance = None
 
-    def __init__(self, parent):
+    def __init__(self, parent, prevHwnd=None):
         super().__init__(parent, title="Countdown Timer - Time & Focus Announcer", style=wx.DEFAULT_DIALOG_STYLE | wx.STAY_ON_TOP)
+        self._prevHwnd = prevHwnd
         sizer = wx.BoxSizer(wx.VERTICAL)
         grid = wx.FlexGridSizer(1, 6, 8, 8)
 
@@ -781,15 +988,21 @@ class PrecisionCountdownDialog(wx.Dialog):
         btnSizer = self.CreateButtonSizer(wx.OK | wx.CANCEL)
         sizer.Add(btnSizer, flag=wx.ALL | wx.ALIGN_CENTER, border=10)
         self.Bind(wx.EVT_BUTTON, self.onStart, id=wx.ID_OK)
+        self.Bind(wx.EVT_BUTTON, self.onCancel, id=wx.ID_CANCEL)
         self.Bind(wx.EVT_CLOSE, self.onClose)
         self.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
         self.SetSizerAndFit(sizer)
         self.CenterOnScreen()
 
+    def _dismissAndRestore(self):
+        hwnd = self._prevHwnd
+        PrecisionCountdownDialog._instance = None
+        self.Destroy()
+        _restorePreviousForegroundWindow(hwnd)
+
     def onCharHook(self, event):
         if event.GetKeyCode() == wx.WXK_ESCAPE:
-            PrecisionCountdownDialog._instance = None
-            self.Destroy()
+            self._dismissAndRestore()
             return
         event.Skip()
 
@@ -798,15 +1011,27 @@ class PrecisionCountdownDialog(wx.Dialog):
         if tot <= 0:
             ui.message("Please enter a valid time duration.")
             return
-        PrecisionCountdownDialog._instance = None
-        self.Destroy()
+        self._dismissAndRestore()
         startCountdown(tot)
 
+    def onCancel(self, event):
+        self._dismissAndRestore()
+
     def onClose(self, event):
+        hwnd = self._prevHwnd
         PrecisionCountdownDialog._instance = None
+        _restorePreviousForegroundWindow(hwnd)
         event.Skip()
 
+FOCUS_ACTIVE_TIMER_MESSAGE = (
+    "Pomodoro focus session is currently active. Please stop focus before using the countdown timer. "
+    "Press NVDA+Control+Shift+P twice quickly to stop the focus session."
+)
+
 def openCountdownDialog():
+    if _pomodoroActive:
+        ui.message(FOCUS_ACTIVE_TIMER_MESSAGE)
+        return
     if PrecisionCountdownDialog._instance is not None:
         try:
             PrecisionCountdownDialog._instance.Raise()
@@ -814,17 +1039,110 @@ def openCountdownDialog():
             return
         except Exception:
             PrecisionCountdownDialog._instance = None
-    dlg = PrecisionCountdownDialog(gui.mainFrame)
+    prevHwnd = _capturePreviousForegroundWindow()
+    dlg = PrecisionCountdownDialog(gui.mainFrame, prevHwnd=prevHwnd)
     PrecisionCountdownDialog._instance = dlg
     dlg.Show()
     dlg.Raise()
     dlg.hSpin.SetFocus()
 
+class FocusSessionDialog(wx.Dialog):
+    _instance = None
+
+    def __init__(self, parent, prevHwnd=None):
+        super().__init__(parent, title="Focus Session - Time & Focus Announcer", style=wx.DEFAULT_DIALOG_STYLE | wx.STAY_ON_TOP)
+        self._prevHwnd = prevHwnd
+        cfg = _cfg()
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        grid = wx.FlexGridSizer(2, 6, 8, 8)
+
+        def addSpin(label, name, maxValue, initial, width):
+            grid.Add(wx.StaticText(self, label=label), flag=wx.ALIGN_CENTER_VERTICAL)
+            spin = wx.SpinCtrl(self, min=0, max=maxValue, initial=initial, size=(width, -1))
+            setupSpinCtrl(spin, name)
+            grid.Add(spin, 0)
+            return spin
+
+        self.fhSpin = addSpin("Focus Hours:", "Focus Hours", 999, cfg.get("focusHours", 0), 65)
+        self.fmSpin = addSpin("Focus Minutes:", "Focus Minutes", 59, cfg.get("focusMinutes", 25), 55)
+        self.fsSpin = addSpin("Focus Seconds:", "Focus Seconds", 59, cfg.get("focusSeconds", 0), 55)
+        self.bhSpin = addSpin("Break Hours:", "Break Hours", 999, cfg.get("breakHours", 0), 65)
+        self.bmSpin = addSpin("Break Minutes:", "Break Minutes", 59, cfg.get("breakMinutes", 5), 55)
+        self.bsSpin = addSpin("Break Seconds:", "Break Seconds", 59, cfg.get("breakSeconds", 0), 55)
+        sizer.Add(grid, flag=wx.ALL | wx.EXPAND, border=12)
+
+        btnSizer = self.CreateButtonSizer(wx.OK | wx.CANCEL)
+        sizer.Add(btnSizer, flag=wx.ALL | wx.ALIGN_CENTER, border=10)
+        okButton = self.FindWindowById(wx.ID_OK)
+        if okButton:
+            okButton.SetLabel("&Start Focus Session")
+        self.Bind(wx.EVT_BUTTON, self.onStart, id=wx.ID_OK)
+        self.Bind(wx.EVT_BUTTON, self.onCancel, id=wx.ID_CANCEL)
+        self.Bind(wx.EVT_CLOSE, self.onClose)
+        self.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
+        self.SetSizerAndFit(sizer)
+        self.CenterOnScreen()
+
+    def _dismissAndRestore(self):
+        hwnd = self._prevHwnd
+        FocusSessionDialog._instance = None
+        self.Destroy()
+        _restorePreviousForegroundWindow(hwnd)
+
+    def onCharHook(self, event):
+        if event.GetKeyCode() == wx.WXK_ESCAPE:
+            self._dismissAndRestore()
+            return
+        event.Skip()
+
+    def onStart(self, event):
+        focusSecs = self.fhSpin.GetValue() * 3600 + self.fmSpin.GetValue() * 60 + self.fsSpin.GetValue()
+        breakSecs = self.bhSpin.GetValue() * 3600 + self.bmSpin.GetValue() * 60 + self.bsSpin.GetValue()
+        if focusSecs <= 0:
+            ui.message("Please enter a focus time longer than zero.")
+            self.fmSpin.SetFocus()
+            return
+        if breakSecs <= 0:
+            ui.message("Please enter a break time longer than zero.")
+            self.bmSpin.SetFocus()
+            return
+        values = (
+            self.fhSpin.GetValue(), self.fmSpin.GetValue(), self.fsSpin.GetValue(),
+            self.bhSpin.GetValue(), self.bmSpin.GetValue(), self.bsSpin.GetValue()
+        )
+        self._dismissAndRestore()
+        startPomodoroWithCustom(*values)
+
+    def onCancel(self, event):
+        self._dismissAndRestore()
+
+    def onClose(self, event):
+        hwnd = self._prevHwnd
+        FocusSessionDialog._instance = None
+        _restorePreviousForegroundWindow(hwnd)
+        event.Skip()
+
+def openFocusDialog():
+    if FocusSessionDialog._instance is not None:
+        try:
+            FocusSessionDialog._instance.Raise()
+            FocusSessionDialog._instance.SetFocus()
+            return
+        except Exception:
+            FocusSessionDialog._instance = None
+    prevHwnd = _capturePreviousForegroundWindow()
+    dlg = FocusSessionDialog(gui.mainFrame, prevHwnd=prevHwnd)
+    FocusSessionDialog._instance = dlg
+    dlg.Show()
+    dlg.Raise()
+    dlg.fmSpin.SetFocus()
+
 class SettingsDialog(wx.Dialog):
     _instance = None
 
-    def __init__(self, parent):
+    def __init__(self, parent, prevHwnd=None):
         super().__init__(parent, title="Time & Focus Announcer Settings")
+        self._prevHwnd = prevHwnd
         cfg = _cfg()
         outer = wx.BoxSizer(wx.VERTICAL)
 
@@ -884,13 +1202,15 @@ class SettingsDialog(wx.Dialog):
         self.SetAcceleratorTable(wx.AcceleratorTable(accel_entries))
 
         self.SetSizerAndFit(outer)
-        self.SetMinSize((580, 750))
+        self.SetMinSize((600, 790))
         wx.CallAfter(self.notebook.SetFocus)
 
     def onCharHook(self, event):
         if event.GetKeyCode() == wx.WXK_ESCAPE:
+            hwnd = self._prevHwnd
             SettingsDialog._instance = None
             self.Destroy()
+            _restorePreviousForegroundWindow(hwnd)
             return
         event.Skip()
 
@@ -954,10 +1274,6 @@ class SettingsDialog(wx.Dialog):
         )
         self.chimeOnlyCheck.SetValue(cfg["chimeOnlyMode"])
         sizer.Add(self.chimeOnlyCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=8)
-
-        self.fullscreenCheck = wx.CheckBox(panel, label="&Do not disturb when fullscreen apps or games are active")
-        self.fullscreenCheck.SetValue(cfg["suppressOnFullscreen"])
-        sizer.Add(self.fullscreenCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=8)
 
         self.testBtn = wx.Button(panel, label="&Test Selected Announcement Mode (Alt+T)")
         self.testBtn.Bind(wx.EVT_BUTTON, self.onGeneralTestClick)
@@ -1198,13 +1514,32 @@ class SettingsDialog(wx.Dialog):
         pulseGrid = wx.BoxSizer(wx.HORIZONTAL)
         lblTick = wx.StaticText(panel, label="Clock Pulse Frequency:")
         pulseGrid.Add(lblTick, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
-        self.pulseChoice = wx.Choice(panel, choices=PULSE_LABELS)
+        self.pulseChoice = wx.Choice(panel, choices=PULSE_LABELS + [CUSTOM_PULSE_LABEL])
         self.pulseChoice.SetName("Clock Pulse Frequency")
-        try: pIdx = PULSE_INTERVALS.index(cfg["clockPulseIntervalSecs"])
-        except ValueError: pIdx = 0
+        saved_pulse = cfg["clockPulseIntervalSecs"]
+        if cfg["clockPulseCustom"]:
+            pIdx = CUSTOM_PULSE_INDEX
+        else:
+            try: pIdx = PULSE_INTERVALS.index(saved_pulse)
+            except ValueError: pIdx = 0
         self.pulseChoice.SetSelection(pIdx)
+        self.pulseChoice.Bind(wx.EVT_CHOICE, self.onPulseChoiceChanged)
         pulseGrid.Add(self.pulseChoice, 1, flag=wx.EXPAND)
         sizer.Add(pulseGrid, flag=wx.ALL | wx.EXPAND, border=10)
+
+        # The custom frequency box is only shown while "Custom" is chosen.
+        self._advancedPanel = panel
+        self.customPulsePanel = wx.Panel(panel)
+        customPulseRow = wx.BoxSizer(wx.HORIZONTAL)
+        lblCustomPulse = wx.StaticText(self.customPulsePanel, label="Custom Clock Frequency in seconds (1 to 60):")
+        customPulseRow.Add(lblCustomPulse, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
+        customStart = saved_pulse if (cfg["clockPulseCustom"] and 1 <= saved_pulse <= 60) else 15
+        self.customPulseSpin = wx.SpinCtrl(self.customPulsePanel, min=1, max=60, initial=customStart, size=(60, -1))
+        setupSpinCtrl(self.customPulseSpin, "Custom Clock Frequency in seconds")
+        customPulseRow.Add(self.customPulseSpin, 0)
+        self.customPulsePanel.SetSizer(customPulseRow)
+        sizer.Add(self.customPulsePanel, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+        self.customPulsePanel.Show(pIdx == CUSTOM_PULSE_INDEX)
 
         tickRow = wx.BoxSizer(wx.HORIZONTAL)
         lblTickSound = wx.StaticText(panel, label="Tick Sound:")
@@ -1255,9 +1590,21 @@ class SettingsDialog(wx.Dialog):
         cSizer.Add(self.btnReset, 0, wx.ALIGN_CENTER_VERTICAL)
         sizer.Add(cSizer, flag=wx.ALL | wx.EXPAND, border=10)
 
+        self.fullscreenCheck = wx.CheckBox(panel, label="&Do not disturb when fullscreen apps or games are active")
+        self.fullscreenCheck.SetValue(cfg["suppressOnFullscreen"])
+        sizer.Add(self.fullscreenCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
+        self.fullscreenClockCheck = wx.CheckBox(panel, label="Pause the ambient clock when a fullscreen app or game is active (uncheck to keep the ambient clock ticking during fullscreen)")
+        self.fullscreenClockCheck.SetValue(cfg["suppressClockPulseOnFullscreen"])
+        sizer.Add(self.fullscreenClockCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
         self.lockedCheck = wx.CheckBox(panel, label="Announce and play sounds while &Windows is locked (off by default, so the lock screen stays quiet)")
         self.lockedCheck.SetValue(cfg["announceWhenLocked"])
         sizer.Add(self.lockedCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
+        self.bellWithTicksCheck = wx.CheckBox(panel, label="Play the bell even while the ambient clock or a timer is ticking (the ticks pause briefly during the bell, so the sounds never overlap)")
+        self.bellWithTicksCheck.SetValue(cfg["bellWithTicks"])
+        sizer.Add(self.bellWithTicksCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
 
         self.invertSpinCheck = wx.CheckBox(panel, label="Re&verse arrow keys in all number boxes (Down arrow increases, Up arrow decreases)")
         self.invertSpinCheck.SetValue(cfg["invertSpinKeys"])
@@ -1291,11 +1638,15 @@ class SettingsDialog(wx.Dialog):
     def onTestCurrentChime(self, event):
         is_pulse_on = _cfg().get("clockPulseEnabled", False)
         is_timer_ticking = _countdownActive and _cfg().get("timerContinuousTick", True)
-        
-        if is_timer_ticking or is_pulse_on:
-            ui.message("Active ambient clock or continuous timer is currently running. Please turn off the ambient clock or continuous timer to properly test the chime audio.")
+        bell_with_ticks = self.bellWithTicksCheck.GetValue()
+
+        if (is_timer_ticking or is_pulse_on) and not bell_with_ticks:
+            ui.message("Active ambient clock or continuous timer is currently running. Please turn off the ambient clock or continuous timer, or enable playing the bell with ticks, to properly test the chime audio.")
         else:
-            playActiveBell(self.getActiveDialogBellPath())
+            live_bell = self.getActiveDialogBellPath()
+            if is_timer_ticking or is_pulse_on:
+                pauseTicksForBell(live_bell)
+            playActiveBell(live_bell)
             ui.message("Playing selected chime preview.")
 
     def onBrowseWav(self, event):
@@ -1312,6 +1663,22 @@ class SettingsDialog(wx.Dialog):
         key, _, fname = SOUNDPACKS[idx]
         playActiveBell(os.path.join(SOUND_DIR, fname))
         ui.message("Custom chime removed. Restored earcon pack.")
+
+    def onPulseChoiceChanged(self, event):
+        is_custom = (self.pulseChoice.GetSelection() == CUSTOM_PULSE_INDEX)
+        self.customPulsePanel.Show(is_custom)
+        self._advancedPanel.Layout()
+        if is_custom:
+            # Wait a moment so NVDA can finish saying the chosen item first.
+            wx.CallLater(3000, self._speakPulseHint)
+        event.Skip()
+
+    def _speakPulseHint(self):
+        try:
+            if self.pulseChoice.GetSelection() == CUSTOM_PULSE_INDEX:
+                ui.message("The custom frequency box is now available. Press Tab to set the seconds.")
+        except Exception:
+            pass
 
     def onPulseCheckToggled(self, event):
         if self.pulseCheck.GetValue() and not _cfg()["clockPulseEnabled"] and _timerBlocksClockPulse():
@@ -1330,6 +1697,7 @@ class SettingsDialog(wx.Dialog):
         cfg["batteryOnManualPress"] = self.batteryManualCheck.GetValue()
         cfg["chimeOnlyMode"] = self.chimeOnlyCheck.GetValue()
         cfg["suppressOnFullscreen"] = self.fullscreenCheck.GetValue()
+        cfg["suppressClockPulseOnFullscreen"] = self.fullscreenClockCheck.GetValue()
         cfg["scheduleEnabled"] = self.scheduleCheck.GetValue()
         is_sched_24 = (self.schedFormatChoice.GetSelection() == 1)
         cfg["scheduleFormat24Hour"] = is_sched_24
@@ -1353,20 +1721,33 @@ class SettingsDialog(wx.Dialog):
         if wantPulse and not cfg["clockPulseEnabled"] and _timerBlocksClockPulse():
             wantPulse = False  # a timer with continuous ticking is running
         cfg["clockPulseEnabled"] = wantPulse
-        cfg["clockPulseIntervalSecs"] = PULSE_INTERVALS[self.pulseChoice.GetSelection()]
+        pulseSel = self.pulseChoice.GetSelection()
+        if pulseSel == CUSTOM_PULSE_INDEX:
+            cfg["clockPulseIntervalSecs"] = max(1, min(60, self.customPulseSpin.GetValue()))
+            cfg["clockPulseCustom"] = True
+        else:
+            cfg["clockPulseIntervalSecs"] = PULSE_INTERVALS[pulseSel]
+            cfg["clockPulseCustom"] = False
         cfg["tickSound"] = TICK_SOUNDS[self.tickSoundChoice.GetSelection()][0]
         cfg["invertSpinKeys"] = self.invertSpinCheck.GetValue()
         cfg["announceWhenLocked"] = self.lockedCheck.GetValue()
+        cfg["bellWithTicks"] = self.bellWithTicksCheck.GetValue()
         syncClockPulse()
+        hwnd = self._prevHwnd
         SettingsDialog._instance = None
         self.Destroy()
+        _restorePreviousForegroundWindow(hwnd)
 
     def onCancel(self, event):
+        hwnd = self._prevHwnd
         SettingsDialog._instance = None
         self.Destroy()
+        _restorePreviousForegroundWindow(hwnd)
 
     def onClose(self, event):
+        hwnd = self._prevHwnd
         SettingsDialog._instance = None
+        _restorePreviousForegroundWindow(hwnd)
         event.Skip()
 
 def openSettingsDialog():
@@ -1377,7 +1758,8 @@ def openSettingsDialog():
             return
         except Exception:
             SettingsDialog._instance = None
-    dlg = SettingsDialog(gui.mainFrame)
+    prevHwnd = _capturePreviousForegroundWindow()
+    dlg = SettingsDialog(gui.mainFrame, prevHwnd=prevHwnd)
     SettingsDialog._instance = dlg
     dlg.Show()
     dlg.Raise()
@@ -1423,7 +1805,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         count = scriptHandler.getLastScriptRepeatCount()
         if count == 0: announceTime()
         elif count == 1: announcePrecisionSeconds()
-        else: announceDate()
+        elif count == 2: announceDate()
 
     @script(description="Precision countdown timer (setup or status)", gesture="kb:NVDA+control+shift+t")
     def script_countdown(self, gesture):
@@ -1436,12 +1818,44 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             h, m = divmod(m, 60)
             h_str = f"{h} hours " if h > 0 else ""
             ui.message(f"Timer active: {h_str}{m} minutes and {s} seconds remaining. Press twice quickly to cancel.")
+        elif _pomodoroActive:
+            ui.message(FOCUS_ACTIVE_TIMER_MESSAGE)
         else:
             wx.CallAfter(openCountdownDialog)
 
-    @script(description="Toggle Pomodoro focus session", gesture="kb:NVDA+control+shift+p")
+    @script(description="Start or stop a focus session with the saved focus and break times", gesture="kb:NVDA+control+shift+p")
     def script_pomodoro(self, gesture):
-        togglePomodoro()
+        count = scriptHandler.getLastScriptRepeatCount()
+        if _pomodoroActive:
+            if count > 0:
+                stopPomodoroSession()
+                return
+            m, sec = divmod(_pomodoroRemainingSecs, 60)
+            h, m = divmod(m, 60)
+            h_str = f"{h} hours " if h > 0 else ""
+            phase = "break" if _pomodoroIsBreak else "focus"
+            ui.message(f"Focus session active, {phase} time: {h_str}{m} minutes and {sec} seconds remaining. Press twice quickly to stop.")
+        elif _countdownActive:
+            ui.message("Countdown timer is currently active. Please stop the timer before starting a focus session.")
+        else:
+            cfg = _cfg()
+            startPomodoroWithCustom(
+                cfg.get("focusHours", 0),
+                cfg.get("focusMinutes", 25),
+                cfg.get("focusSeconds", 0),
+                cfg.get("breakHours", 0),
+                cfg.get("breakMinutes", 5),
+                cfg.get("breakSeconds", 0)
+            )
+
+    @script(description="Open the focus session setup dialog", gesture="kb:NVDA+control+shift+f")
+    def script_focusSetup(self, gesture):
+        if _pomodoroActive:
+            ui.message("A focus session is already running. Press NVDA+Control+Shift+P twice quickly to stop it first.")
+        elif _countdownActive:
+            ui.message("Countdown timer is currently active. Please stop the timer before starting a focus session.")
+        else:
+            wx.CallAfter(openFocusDialog)
 
     @script(description="Report NVDA session runtime and duration", gesture="kb:NVDA+control+shift+u")
     def script_uptime(self, gesture):
@@ -1486,8 +1900,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         
         is_pulse_on = cfg.get("clockPulseEnabled", False)
         is_timer_ticking = _countdownActive and cfg.get("timerContinuousTick", True)
-        
-        if is_timer_ticking or is_pulse_on:
+
+        if (is_timer_ticking or is_pulse_on) and not _bellWithTicksOn():
             ui.message(f"Audio earcon switched to {SOUNDPACKS[idx][1]}. (Bell preview muted due to active timer or ambient clock).")
         else:
             playActiveBell()
