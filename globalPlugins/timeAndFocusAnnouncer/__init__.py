@@ -1,4 +1,4 @@
-# Time & Focus Announcer for NVDA (v1.1 Clean Open Source)
+# Time & Focus Announcer for NVDA (v1.2.1 Clean Open Source)
 # Author: Kailas Eknath Bhoye
 # Copyright (c) 2026 Kailas Eknath Bhoye
 # Licensed under MIT License
@@ -11,6 +11,7 @@ from ctypes import wintypes
 import wx
 import gui
 import config
+import globalVars
 import ui
 import scriptHandler
 import globalPluginHandler
@@ -59,6 +60,7 @@ config.conf.spec[CONFIG_SECTION] = {
     "invertSpinKeys": "boolean(default=false)",
     "announceWhenLocked": "boolean(default=false)",
     "bellWithTicks": "boolean(default=false)",
+    "combineMultiPress": "boolean(default=false)",
     "format24Hour": "boolean(default=false)",
     "enableGreetings": "boolean(default=true)",
     "includeDateInPeriodic": "boolean(default=false)",
@@ -670,22 +672,65 @@ def announceTime(override_bell=None, override_24=None, override_greetings=None, 
     else:
         doSpeech()
 
-def announceDate():
-    delay = startBellForAnnouncement()
-    if delay is None:
-        playTick()
-        delay = 0
+def _buildPrecisionSecondsSentence(now=None):
+    now = now or datetime.datetime.now()
+    cfg = _cfg()
+    is24 = cfg["format24Hour"]
+    h24 = now.hour
+    m = now.minute
+    s = now.second
 
-    def doSpeech():
-        now = datetime.datetime.now()
-        ui.message(now.strftime("Today is %A, %B %d, %Y"))
+    m_unit = "minute" if m == 1 else "minutes"
+    s_unit = "second" if s == 1 else "seconds"
 
-    if delay > 0:
-        wx.CallLater(delay, doSpeech)
+    if is24:
+        h_unit = "hour" if h24 == 1 else "hours"
+        return f"Exact time is {h24} {h_unit}, {m} {m_unit}, and {s} {s_unit}"
     else:
-        doSpeech()
+        h12 = h24 % 12 or 12
+        ampm = "AM" if h24 < 12 else "PM"
+        h_unit = "hour" if h12 == 1 else "hours"
+        return f"Exact time is {h12} {h_unit}, {m} {m_unit}, and {s} {s_unit} {ampm}"
 
-def announcePrecisionSeconds():
+def _buildDateSentence(now=None):
+    now = now or datetime.datetime.now()
+    return now.strftime("Today is %A, %B %d, %Y")
+
+_pendingTimeSpeechTimer = None
+
+def _scheduleManualTimeSpeech(delay, speech_func):
+    """Schedule or execute manual time speech, cancelling any pending delayed speech when separate mode is chosen."""
+    global _pendingTimeSpeechTimer
+    if _pendingTimeSpeechTimer is not None:
+        try:
+            _pendingTimeSpeechTimer.Stop()
+        except Exception:
+            pass
+        _pendingTimeSpeechTimer = None
+    if delay > 0:
+        _pendingTimeSpeechTimer = wx.CallLater(delay, speech_func)
+    else:
+        speech_func()
+
+def _shouldCombineMultiPress():
+    """By default (when combineMultiPress is unchecked), multi-press announcements ALWAYS work in separate mode
+    across all conditions (normal mode, ambient clock on or off, bell on or off, and active timer).
+    When the user ticks the combineMultiPress checkbox, all conditions switch to combined mode."""
+    return bool(_cfg().get("combineMultiPress", False))
+
+def announceManualTime():
+    delay = startBellForAnnouncement()
+    if delay is None:
+        playTick()
+        delay = 0
+
+    def doSpeech():
+        text = buildTimeSentence(is_periodic=False)
+        ui.message(text.rstrip(" .,!?:;"))
+
+    _scheduleManualTimeSpeech(delay, doSpeech)
+
+def announceDate(combine_previous=False):
     delay = startBellForAnnouncement()
     if delay is None:
         playTick()
@@ -693,28 +738,32 @@ def announcePrecisionSeconds():
 
     def doSpeech():
         now = datetime.datetime.now()
-        cfg = _cfg()
-        is24 = cfg["format24Hour"]
-        h24 = now.hour
-        m = now.minute
-        s = now.second
-
-        m_unit = "minute" if m == 1 else "minutes"
-        s_unit = "second" if s == 1 else "seconds"
-
-        if is24:
-            h_unit = "hour" if h24 == 1 else "hours"
-            ui.message(f"Exact time is {h24} {h_unit}, {m} {m_unit}, and {s} {s_unit}")
+        if combine_previous:
+            time_part = buildTimeSentence(now=now, is_periodic=False).rstrip(" .,!?:;")
+            sec_part = _buildPrecisionSecondsSentence(now=now)
+            date_part = _buildDateSentence(now=now)
+            ui.message(f"{time_part}. {sec_part}. {date_part}")
         else:
-            h12 = h24 % 12 or 12
-            ampm = "AM" if h24 < 12 else "PM"
-            h_unit = "hour" if h12 == 1 else "hours"
-            ui.message(f"Exact time is {h12} {h_unit}, {m} {m_unit}, and {s} {s_unit} {ampm}")
+            ui.message(_buildDateSentence(now=now))
 
-    if delay > 0:
-        wx.CallLater(delay, doSpeech)
-    else:
-        doSpeech()
+    _scheduleManualTimeSpeech(delay, doSpeech)
+
+def announcePrecisionSeconds(combine_previous=False):
+    delay = startBellForAnnouncement()
+    if delay is None:
+        playTick()
+        delay = 0
+
+    def doSpeech():
+        now = datetime.datetime.now()
+        if combine_previous:
+            time_part = buildTimeSentence(now=now, is_periodic=False).rstrip(" .,!?:;")
+            sec_part = _buildPrecisionSecondsSentence(now=now)
+            ui.message(f"{time_part}. {sec_part}")
+        else:
+            ui.message(_buildPrecisionSecondsSentence(now=now))
+
+    _scheduleManualTimeSpeech(delay, doSpeech)
 
 def startCountdown(seconds):
     global _timerRemainingSecs, _countdownActive, _countdownTimerObj, _pomodoroActive
@@ -1136,6 +1185,7 @@ def openFocusDialog():
     dlg.Show()
     dlg.Raise()
     dlg.fmSpin.SetFocus()
+
 
 class SettingsDialog(wx.Dialog):
     _instance = None
@@ -1606,6 +1656,10 @@ class SettingsDialog(wx.Dialog):
         self.bellWithTicksCheck.SetValue(cfg["bellWithTicks"])
         sizer.Add(self.bellWithTicksCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
 
+        self.combineMultiPressCheck = wx.CheckBox(panel, label="Combine time, exact seconds, and date into one fluent announcement when pressing NVDA+Shift+T multiple times (2x speaks time + exact seconds; 3x speaks time + exact seconds + full date; leave unchecked to speak each press separately)")
+        self.combineMultiPressCheck.SetValue(cfg["combineMultiPress"])
+        sizer.Add(self.combineMultiPressCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
         self.invertSpinCheck = wx.CheckBox(panel, label="Re&verse arrow keys in all number boxes (Down arrow increases, Up arrow decreases)")
         self.invertSpinCheck.SetValue(cfg["invertSpinKeys"])
         sizer.Add(self.invertSpinCheck, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
@@ -1732,6 +1786,7 @@ class SettingsDialog(wx.Dialog):
         cfg["invertSpinKeys"] = self.invertSpinCheck.GetValue()
         cfg["announceWhenLocked"] = self.lockedCheck.GetValue()
         cfg["bellWithTicks"] = self.bellWithTicksCheck.GetValue()
+        cfg["combineMultiPress"] = self.combineMultiPressCheck.GetValue()
         syncClockPulse()
         hwnd = self._prevHwnd
         SettingsDialog._instance = None
@@ -1772,24 +1827,24 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self._lastAnnouncedKey = None
         self._timer = wx.Timer()
         self._timer.Bind(wx.EVT_TIMER, self._onTimerTick)
-        self._timer.Start(20000)
+        self._timer.Start(1000)
 
         syncClockPulse()
 
         self.toolsMenu = gui.mainFrame.sysTrayIcon.toolsMenu
         self.subMenu = wx.Menu()
         aItem = self.subMenu.Append(wx.ID_ANY, "&Announce time now\tNVDA+Shift+T")
-        gui.mainFrame.sysTrayIcon.Bind(wx.EVT_MENU, lambda e: announceTime(), aItem)
+        gui.mainFrame.sysTrayIcon.Bind(wx.EVT_MENU, lambda e: announceManualTime(), aItem)
         sItem = self.subMenu.Append(wx.ID_ANY, "&Settings...\tNVDA+Control+Shift+A")
         gui.mainFrame.sysTrayIcon.Bind(wx.EVT_MENU, lambda e: wx.CallAfter(openSettingsDialog), sItem)
         self.subMenuItem = self.toolsMenu.AppendSubMenu(self.subMenu, "Time & Focus &Announcer")
 
     def _onTimerTick(self, event):
         try:
+            now = datetime.datetime.now()
             cfg = _cfg()
             interval = cfg["intervalMinutes"]
             if interval <= 0: return
-            now = datetime.datetime.now()
             if now.minute % interval != 0 or now.second >= 20: return
             key = now.strftime("%Y%m%d%H%M")
             if key == self._lastAnnouncedKey: return
@@ -1803,9 +1858,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     @script(description="Announce time (1x), seconds (2x), or day & date (3x)", gesture="kb:NVDA+shift+t")
     def script_announceTime(self, gesture):
         count = scriptHandler.getLastScriptRepeatCount()
-        if count == 0: announceTime()
-        elif count == 1: announcePrecisionSeconds()
-        elif count == 2: announceDate()
+        combine = _shouldCombineMultiPress()
+        if count == 0:
+            announceManualTime()
+        elif count == 1:
+            announcePrecisionSeconds(combine_previous=combine)
+        elif count == 2:
+            announceDate(combine_previous=combine)
 
     @script(description="Precision countdown timer (setup or status)", gesture="kb:NVDA+control+shift+t")
     def script_countdown(self, gesture):

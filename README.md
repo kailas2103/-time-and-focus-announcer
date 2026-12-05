@@ -3,7 +3,7 @@
 An all-in-one accessible audio timepiece and productivity suite for [NVDA](https://www.nvaccess.org/).
 
 - **Author:** Kailas Eknath Bhoye
-- **Version:** 1.2
+- **Version:** 1.2.1
 - **License:** MIT
 - **Requires:** NVDA 2026.1 or later (last tested with NVDA 2026.3.2)
 
@@ -36,7 +36,7 @@ Time & Focus Announcer brings together an accessible spoken clock, a precision c
 
 | Shortcut | Action |
 | --- | --- |
-| `NVDA+Shift+T` | Announce the current time. Using NVDA's standard multi-press timing, press twice quickly for exact seconds, or three times quickly for the full date (presses beyond three are ignored). |
+| `NVDA+Shift+T` | Announce the current time. Using NVDA's standard multi-press timing, press twice quickly for exact seconds, or three times quickly for the full date (presses beyond three are ignored). **By default (Separate Mode)**, each press speaks only its own item across all modes—whether the bell is on or off, whether the ambient clock is running or off, and whether a countdown timer is active (1x: current time only; 2x: exact seconds only, cancelling any unfinished speech from the first press; 3x: full day and date only). When **Combine time, exact seconds, and date into one fluent announcement when pressing NVDA+Shift+T multiple times** is checked in the Advanced tab, repeated presses merge into one continuous announcement across all modes (2x speaks the current time followed by exact seconds; 3x speaks the current time, exact seconds, and full date together). |
 | `NVDA+Control+Shift+T` | Set up a precision countdown timer, or check the time remaining on an active one. |
 | `NVDA+Control+Shift+P` | Start or stop a focus session with your saved focus and break time. While a session is running, press once to hear the time left, and press twice quickly to stop it. |
 | `NVDA+Control+Shift+F` | Open the Focus Session dialog to set the focus and break time and start a session. |
@@ -52,9 +52,15 @@ Time & Focus Announcer brings together an accessible spoken clock, a precision c
 
 The settings dialog (`NVDA+Control+Shift+A`) is organised into three tabs: **General**, **Schedule**, and **Advanced**. Each tab is preceded by a clear description of what that section controls, so every option is easy to find and understand with a screen reader.
 
-## What's New in Version 1.2
+## What's New in v1.2 and v1.2.1
 
-- **Focus Session dialog:** a new shortcut, NVDA+Control+Shift+F, opens a dialog for setting up a focus session, like the countdown timer dialog. Set the focus time and the break time in hours, minutes and seconds and start the session; the boxes begin with your last values. A focus or break time of zero is not accepted. The focus session shortcut NVDA+Control+Shift+P works as before: it starts or stops a session with your saved times, and while a session is running one press tells you the time left and two quick presses stop it.
+### What's New in Version 1.2.1
+
+- **Separate by Default & Optional Combined Multi-Press Mode (`NVDA+Shift+T`):** Repeated presses of `NVDA+Shift+T` now work in **Separate Mode** by default across all conditions—whether the bell is on or off, whether the ambient clock is running or off, and whether a countdown timer is active. On a 1x press, NVDA speaks only the current time; on a 2x quick press, it cancels any pending speech from the first press and speaks only the exact time with seconds; and on a 3x quick press, it speaks only the full day and date. Added a new checkbox in the Advanced tab—*Combine time, exact seconds, and date into one fluent announcement when pressing NVDA+Shift+T multiple times (2x speaks time + exact seconds; 3x speaks time + exact seconds + full date; leave unchecked to speak each press separately)*—so when checked, repeated presses merge previous items into one fluent announcement across all modes (2x speaks time + exact seconds together; 3x speaks time + exact seconds + full date together).
+
+### What's New in Version 1.2
+
+- **Focus Session dialog:** a new shortcut, `NVDA+Control+Shift+F`, opens a dialog for setting up a focus session, like the countdown timer dialog. Set the focus time and the break time in hours, minutes and seconds and start the session; the boxes begin with your last values. A focus or break time of zero is not accepted. The focus session shortcut `NVDA+Control+Shift+P` works as before: it starts or stops a session with your saved times, and while a session is running one press tells you the time left and two quick presses stop it.
 - **Bell together with ticks (optional):** a new checkbox in the Advanced tab, Play the bell even while the ambient clock or a timer is ticking, lets the bell play with periodic announcements, the time, date and seconds shortcuts, Pomodoro alerts, and the countdown timer finish bell while ticks are running. The ticks pause briefly while any of these bells plays, including the bell that finishes a countdown timer, so the sounds never overlap. It is off by default. The bell previews in the settings, the chime test and the earcon shortcut also play while ticks are running when this option is on.
 - **Bells one after another:** if two automatic bells would play at the same moment, for example a periodic announcement and the countdown timer finish bell, they now play one after the other instead of on top of each other.
 - **Do not disturb with full screen apps:** the option Do not disturb when fullscreen apps or games are active, now found in the Advanced tab, uses Windows' own detection of full screen apps, games and presentations, and it works on every monitor. Normal maximized windows are no longer treated as full screen. It keeps periodic announcements quiet during full screen. A second checkbox, Pause the ambient clock when a fullscreen app or game is active, decides separately whether the ambient clock ticks during full screen. It is ticked by default; untick it to keep the ambient clock ticking.
