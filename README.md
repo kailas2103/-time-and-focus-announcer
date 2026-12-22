@@ -1,15 +1,15 @@
-# Time & Focus Announcer
+# Time and Focus Announcer
 
 An all-in-one accessible audio timepiece and productivity suite for [NVDA](https://www.nvaccess.org/).
 
 - **Author:** Kailas Eknath Bhoye
-- **Version:** 1.2.1
+- **Version:** 1.2.2
 - **License:** MIT
-- **Requires:** NVDA 2026.1 or later (last tested with NVDA 2026.3.2)
+- **Requires:** NVDA 2026.1 or later (last tested with NVDA 2026.3.3)
 
 ## Overview
 
-Time & Focus Announcer brings together an accessible spoken clock, a precision countdown timer, a full Pomodoro focus engine, and a library of premium audio earcons, all designed from the ground up for NVDA users. Every setting is reachable with a clear, direct accessible label, and every feature works the same way whether you are checking the time, running a focus session, or staying on top of your posture and hydration through the day.
+Time and Focus Announcer brings together an accessible spoken clock, a precision countdown timer, a full Pomodoro focus engine, and a library of premium audio earcons, all designed from the ground up for NVDA users. Every setting is reachable with a clear, direct accessible label, and every feature works the same way whether you are checking the time, running a focus session, or staying on top of your posture and hydration through the day.
 
 ## Features
 
@@ -46,13 +46,24 @@ Time & Focus Announcer brings together an accessible spoken clock, a precision c
 | `NVDA+Control+Shift+J` | Switch between the standard tick and the loud tick. |
 | `NVDA+Control+Shift+B` | Quick-cycle through the available audio earcon soundpacks. |
 | `NVDA+Control+Shift+H` | Turn hourly health companion reminders on or off. |
-| `NVDA+Control+Shift+A` | Open the Time & Focus Announcer settings dialog. |
+| `NVDA+Control+Shift+A` | Open the Time and Focus Announcer settings dialog. |
 
 ## Settings
 
 The settings dialog (`NVDA+Control+Shift+A`) is organised into three tabs: **General**, **Schedule**, and **Advanced**. Each tab is preceded by a clear description of what that section controls, so every option is easy to find and understand with a screen reader.
 
-## What's New in v1.2 and v1.2.1
+## What's New in v1.2 to v1.2.2
+
+### What's New in Version 1.2.2
+
+- The add-on name now uses the word "and", so it is spoken correctly at every symbol level.
+- Countdown and focus timers now stay accurate after sleep or when the computer is busy, and stop when plugins are reloaded.
+- A running timer or focus session is no longer replaced by a new one.
+- Health reminders are added only to announcements made on the hour.
+- Fixed Windows uptime after long periods without a restart, and wording such as "1 minute".
+- Repeated presses of the Test and Play Chime buttons are limited.
+- Settings are not opened on secure screens, and automatic announcement errors are logged.
+- Tested version updated to NVDA 2026.3.3.
 
 ### What's New in Version 1.2.1
 

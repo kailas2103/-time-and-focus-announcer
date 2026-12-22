@@ -1,4 +1,4 @@
-# Time & Focus Announcer for NVDA (v1.2.1 Clean Open Source)
+# Time and Focus Announcer for NVDA (v1.2.2 Clean Open Source)
 # Author: Kailas Eknath Bhoye
 # Copyright (c) 2026 Kailas Eknath Bhoye
 # Licensed under MIT License
@@ -98,6 +98,8 @@ INTERVAL_LABELS = ["Off", "Every 15 minutes", "Every 30 minutes", "Every 45 minu
 _timerRemainingSecs = 0
 _countdownActive = False
 _countdownTimerObj = None
+_countdownEndTime = 0.0
+_pomodoroEndTime = 0.0
 
 _pomodoroActive = False
 _pomodoroIsBreak = False
@@ -549,6 +551,9 @@ def isForegroundFullscreen():
         return True
     return False
 
+def _unit(value, name):
+    return f"{value} {name}" if value == 1 else f"{value} {name}s"
+
 def getUptimeReport():
     now_sec = time.time()
     nvda_duration = int(max(0, now_sec - _nvdaSessionStartTime))
@@ -556,16 +561,18 @@ def getUptimeReport():
     nvda_mins = (nvda_duration % 3600) // 60
 
     if nvda_hours > 0:
-        session_str = f"NVDA session runtime is {nvda_hours} hours and {nvda_mins} minutes"
+        session_str = f"NVDA session runtime is {_unit(nvda_hours, 'hour')} and {_unit(nvda_mins, 'minute')}"
     else:
-        session_str = f"NVDA session runtime is {nvda_mins} minutes"
+        session_str = f"NVDA session runtime is {_unit(nvda_mins, 'minute')}"
 
     try:
-        uptime_ms = ctypes.windll.kernel32.GetTickCount64()
+        getTicks = ctypes.WinDLL("kernel32").GetTickCount64
+        getTicks.restype = ctypes.c_ulonglong
+        uptime_ms = getTicks()
         sys_sec = int(uptime_ms // 1000)
         sys_hours = sys_sec // 3600
         sys_mins = (sys_sec % 3600) // 60
-        return f"{session_str}. Windows uptime is {sys_hours} hours and {sys_mins} minutes."
+        return f"{session_str}. Windows uptime is {_unit(sys_hours, 'hour')} and {_unit(sys_mins, 'minute')}."
     except Exception:
         return session_str
 
@@ -657,7 +664,7 @@ def announceTime(override_bell=None, override_24=None, override_greetings=None, 
             battery_test=is_test,
             is_periodic=is_periodic
         )
-        if is_periodic and _cfg()["healthReminders"]:
+        if is_periodic and _cfg()["healthReminders"] and datetime.datetime.now().minute == 0:
             hType = _cfg()["healthReminderType"]
             if hType == 0:
                 text += ". Remember to drink some water and stretch your posture."
@@ -667,7 +674,10 @@ def announceTime(override_bell=None, override_24=None, override_greetings=None, 
                 text += ". Check your back posture and relax your shoulders."
         ui.message(text.rstrip(" .,!?:;"))
 
-    if delay > 0:
+    if is_test:
+        # A new test press cancels the announcement still waiting from the last one.
+        _scheduleManualTimeSpeech(delay, doSpeech)
+    elif delay > 0:
         wx.CallLater(delay, doSpeech)
     else:
         doSpeech()
@@ -770,6 +780,11 @@ def startCountdown(seconds):
     if _pomodoroActive:
         ui.message("Pomodoro focus session is currently active. Please stop focus before starting a timer.")
         return
+    if _countdownActive:
+        ui.message("A countdown timer is already running. Please stop it before starting a new one.")
+        return
+    global _countdownEndTime
+    _countdownEndTime = time.monotonic() + seconds
     _timerRemainingSecs = seconds
     _countdownActive = True
     syncClockPulse()
@@ -779,18 +794,14 @@ def startCountdown(seconds):
     _countdownTimerObj.Start(1000)
     m, s = divmod(seconds, 60)
     h, m = divmod(m, 60)
-    parts = []
-    if h: parts.append(f"{h} hours")
-    if m: parts.append(f"{m} minutes")
-    if s: parts.append(f"{s} seconds")
-    msg = f"Countdown timer started for {' '.join(parts)}"
+    msg = f"Countdown timer started for {_durationText(h, m, s, '')}"
     wx.CallLater(350, lambda: ui.message(msg))
 
 def _onCountdownTick(event):
     global _timerRemainingSecs, _countdownActive, _countdownTimerObj
     if not _countdownActive:
         return
-    _timerRemainingSecs -= 1
+    _timerRemainingSecs = max(0, int(_countdownEndTime - time.monotonic() + 0.5))
 
     continuous = _cfg().get("timerContinuousTick", True)
     if _timerRemainingSecs > 0:
@@ -867,6 +878,9 @@ def startPomodoroWithCustom(f_h, f_m, f_s, b_h, b_m, b_s):
     if _countdownActive:
         ui.message("Countdown timer is currently active. Please stop the timer before starting focus.")
         return
+    if _pomodoroActive:
+        ui.message("A focus session is already running. Please stop it before starting a new one.")
+        return
     cfg = _cfg()
     cfg["focusHours"] = f_h
     cfg["focusMinutes"] = f_m
@@ -878,6 +892,8 @@ def startPomodoroWithCustom(f_h, f_m, f_s, b_h, b_m, b_s):
     _pomodoroActive = True
     _pomodoroIsBreak = False
     _pomodoroRemainingSecs = _focusTotalSecs(cfg)
+    global _pomodoroEndTime
+    _pomodoroEndTime = time.monotonic() + _pomodoroRemainingSecs
 
     if not _pomodoroTimerObj:
         _pomodoroTimerObj = wx.Timer()
@@ -929,10 +945,10 @@ def togglePomodoro():
         )
 
 def _onPomodoroTick(event):
-    global _pomodoroActive, _pomodoroIsBreak, _pomodoroRemainingSecs
+    global _pomodoroActive, _pomodoroIsBreak, _pomodoroRemainingSecs, _pomodoroEndTime
     if not _pomodoroActive:
         return
-    _pomodoroRemainingSecs -= 1
+    _pomodoroRemainingSecs = max(0, int(_pomodoroEndTime - time.monotonic() + 0.5))
     if _pomodoroRemainingSecs <= 0:
         bell_on = _pomodoroBellAllowed()
         bell_extra = 0
@@ -948,6 +964,7 @@ def _onPomodoroTick(event):
             _pomodoroIsBreak = False
             _pomodoroRemainingSecs = _focusTotalSecs(cfg)
             _speakAfterBell(bell_on, 600, "Break finished! Ready for next focus session.", bell_extra)
+        _pomodoroEndTime = time.monotonic() + _pomodoroRemainingSecs
 
 def setupSpinCtrl(spin_ctrl, label_name):
     """Name a number box and apply the arrow key direction chosen in Advanced settings.
@@ -1010,7 +1027,7 @@ class PrecisionCountdownDialog(wx.Dialog):
     _instance = None
 
     def __init__(self, parent, prevHwnd=None):
-        super().__init__(parent, title="Countdown Timer - Time & Focus Announcer", style=wx.DEFAULT_DIALOG_STYLE | wx.STAY_ON_TOP)
+        super().__init__(parent, title="Countdown Timer - Time and Focus Announcer", style=wx.DEFAULT_DIALOG_STYLE | wx.STAY_ON_TOP)
         self._prevHwnd = prevHwnd
         sizer = wx.BoxSizer(wx.VERTICAL)
         grid = wx.FlexGridSizer(1, 6, 8, 8)
@@ -1099,7 +1116,7 @@ class FocusSessionDialog(wx.Dialog):
     _instance = None
 
     def __init__(self, parent, prevHwnd=None):
-        super().__init__(parent, title="Focus Session - Time & Focus Announcer", style=wx.DEFAULT_DIALOG_STYLE | wx.STAY_ON_TOP)
+        super().__init__(parent, title="Focus Session - Time and Focus Announcer", style=wx.DEFAULT_DIALOG_STYLE | wx.STAY_ON_TOP)
         self._prevHwnd = prevHwnd
         cfg = _cfg()
         sizer = wx.BoxSizer(wx.VERTICAL)
@@ -1191,22 +1208,23 @@ class SettingsDialog(wx.Dialog):
     _instance = None
 
     def __init__(self, parent, prevHwnd=None):
-        super().__init__(parent, title="Time & Focus Announcer Settings")
+        super().__init__(parent, title="Time and Focus Announcer Settings")
         self._prevHwnd = prevHwnd
+        self._pressState = {}
         cfg = _cfg()
         outer = wx.BoxSizer(wx.VERTICAL)
 
         headerPanel = wx.Panel(self)
         headerPanel.SetBackgroundColour(wx.Colour(30, 42, 56))
         headBox = wx.BoxSizer(wx.VERTICAL)
-        lblTitle = wx.StaticText(headerPanel, label="Time & Focus Announcer")
+        lblTitle = wx.StaticText(headerPanel, label="Time and Focus Announcer")
         lblTitle.SetForegroundColour(wx.Colour(255, 255, 255))
         fTitle = lblTitle.GetFont()
         fTitle.SetPointSize(fTitle.GetPointSize() + 3)
         fTitle.SetWeight(wx.FONTWEIGHT_BOLD)
         lblTitle.SetFont(fTitle)
 
-        lblSub = wx.StaticText(headerPanel, label="Accessible Audio Timepiece & Focus Suite  |  Author: Kailas Eknath Bhoye")
+        lblSub = wx.StaticText(headerPanel, label="Accessible Audio Timepiece and Focus Suite  |  Author: Kailas Eknath Bhoye")
         lblSub.SetForegroundColour(wx.Colour(180, 205, 230))
         headBox.Add(lblTitle, flag=wx.ALL, border=8)
         headBox.Add(lblSub, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=8)
@@ -1333,7 +1351,17 @@ class SettingsDialog(wx.Dialog):
         panel.SetSizer(sizer)
         self.notebook.AddPage(panel, "General")
 
+    def _allowPress(self, key):
+        """Allow up to 3 quick presses; further ones are ignored until a half second pause."""
+        now = time.monotonic()
+        last, count = self._pressState.get(key, (0.0, 0))
+        count = count + 1 if now - last <= 0.5 else 1
+        self._pressState[key] = (now, count)
+        return count <= 3
+
     def onGeneralTestClick(self, event):
+        if not self._allowPress("test"):
+            return
         live_bell = self.getActiveDialogBellPath()
         is24 = (self.formatChoice.GetSelection() == 1)
         use_greetings = self.greetingsCheck.GetValue()
@@ -1690,6 +1718,8 @@ class SettingsDialog(wx.Dialog):
         startPomodoroWithCustom(f_h, f_m, f_s, b_h, b_m, b_s)
 
     def onTestCurrentChime(self, event):
+        if not self._allowPress("chime"):
+            return
         is_pulse_on = _cfg().get("clockPulseEnabled", False)
         is_timer_ticking = _countdownActive and _cfg().get("timerContinuousTick", True)
         bell_with_ticks = self.bellWithTicksCheck.GetValue()
@@ -1806,6 +1836,9 @@ class SettingsDialog(wx.Dialog):
         event.Skip()
 
 def openSettingsDialog():
+    if globalVars.appArgs.secure:
+        ui.message("Settings are not available on secure screens.")
+        return
     if SettingsDialog._instance is not None:
         try:
             SettingsDialog._instance.Raise()
@@ -1820,7 +1853,7 @@ def openSettingsDialog():
     dlg.Raise()
 
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
-    scriptCategory = "Time & Focus Announcer"
+    scriptCategory = "Time and Focus Announcer"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1837,7 +1870,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         gui.mainFrame.sysTrayIcon.Bind(wx.EVT_MENU, lambda e: announceManualTime(), aItem)
         sItem = self.subMenu.Append(wx.ID_ANY, "&Settings...\tNVDA+Control+Shift+A")
         gui.mainFrame.sysTrayIcon.Bind(wx.EVT_MENU, lambda e: wx.CallAfter(openSettingsDialog), sItem)
-        self.subMenuItem = self.toolsMenu.AppendSubMenu(self.subMenu, "Time & Focus &Announcer")
+        self.subMenuItem = self.toolsMenu.AppendSubMenu(self.subMenu, "Time and Focus &Announcer")
 
     def _onTimerTick(self, event):
         try:
@@ -1853,7 +1886,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             if cfg["suppressOnFullscreen"] and isForegroundFullscreen(): return
             announceTime(is_periodic=True)
         except Exception:
-            pass
+            log.debugWarning("Time and Focus Announcer: automatic announcement failed", exc_info=True)
 
     @script(description="Announce time (1x), seconds (2x), or day & date (3x)", gesture="kb:NVDA+shift+t")
     def script_announceTime(self, gesture):
@@ -1875,8 +1908,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if _countdownActive:
             m, s = divmod(_timerRemainingSecs, 60)
             h, m = divmod(m, 60)
-            h_str = f"{h} hours " if h > 0 else ""
-            ui.message(f"Timer active: {h_str}{m} minutes and {s} seconds remaining. Press twice quickly to cancel.")
+            h_str = f"{_unit(h, 'hour')} " if h > 0 else ""
+            ui.message(f"Timer active: {h_str}{_unit(m, 'minute')} and {_unit(s, 'second')} remaining. Press twice quickly to cancel.")
         elif _pomodoroActive:
             ui.message(FOCUS_ACTIVE_TIMER_MESSAGE)
         else:
@@ -1891,9 +1924,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 return
             m, sec = divmod(_pomodoroRemainingSecs, 60)
             h, m = divmod(m, 60)
-            h_str = f"{h} hours " if h > 0 else ""
+            h_str = f"{_unit(h, 'hour')} " if h > 0 else ""
             phase = "break" if _pomodoroIsBreak else "focus"
-            ui.message(f"Focus session active, {phase} time: {h_str}{m} minutes and {sec} seconds remaining. Press twice quickly to stop.")
+            ui.message(f"Focus session active, {phase} time: {h_str}{_unit(m, 'minute')} and {_unit(sec, 'second')} remaining. Press twice quickly to stop.")
         elif _countdownActive:
             ui.message("Countdown timer is currently active. Please stop the timer before starting a focus session.")
         else:
@@ -1973,11 +2006,17 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         st = "enabled" if cfg["healthReminders"] else "disabled"
         ui.message(f"Hourly health companion reminders {st}")
 
-    @script(description="Open Time & Focus Announcer settings", gesture="kb:NVDA+control+shift+a")
+    @script(description="Open Time and Focus Announcer settings", gesture="kb:NVDA+control+shift+a")
     def script_openSettings(self, gesture):
         wx.CallAfter(openSettingsDialog)
 
     def terminate(self):
+        global _countdownActive, _pomodoroActive
+        _countdownActive = False
+        _pomodoroActive = False
+        for timer in (_countdownTimerObj, _pomodoroTimerObj):
+            if timer:
+                timer.Stop()
         try: self._timer.Stop()
         except Exception: pass
         try:

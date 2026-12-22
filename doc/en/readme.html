@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Time &amp; Focus Announcer</title>
+<title>Time and Focus Announcer</title>
 <style>
 	:root {
 		--accent: #2a5db0;
@@ -122,11 +122,11 @@
 <body>
 
 <header>
-	<h1>Time &amp; Focus Announcer</h1>
+	<h1>Time and Focus Announcer</h1>
 	<p class="tagline">An all-in-one accessible audio timepiece and productivity suite for NVDA.</p>
 	<p class="meta">
 		<span><strong>Author:</strong> Kailas Eknath Bhoye</span>
-		<span><strong>Version:</strong> 1.2.1</span>
+		<span><strong>Version:</strong> 1.2.2</span>
 		<span><strong>License:</strong> MIT</span>
 		<span><strong>Requires:</strong> NVDA 2026.1 or later</span>
 	</p>
@@ -135,7 +135,7 @@
 <section>
 	<h2>Overview</h2>
 	<p>
-		Time &amp; Focus Announcer brings together an accessible spoken clock, a precision
+		Time and Focus Announcer brings together an accessible spoken clock, a precision
 		countdown timer, a full Pomodoro focus engine, and a library of premium audio
 		earcons - all designed from the ground up for NVDA users. Every setting is reachable
 		with a clear, direct accessible label, and every feature works the same way whether
@@ -253,7 +253,7 @@
 		</tr>
 		<tr>
 			<td><kbd>NVDA+Control+Shift+A</kbd></td>
-			<td>Open the Time &amp; Focus Announcer settings dialog.</td>
+			<td>Open the Time and Focus Announcer settings dialog.</td>
 		</tr>
 	</table>
 </section>
@@ -269,7 +269,18 @@
 </section>
 
 <section>
-	<h2>What's New in v1.2 and v1.2.1</h2>
+	<h2>What's New in v1.2 to v1.2.2</h2>
+	<h3>What's New in Version 1.2.2</h3>
+	<ul>
+		<li>The add-on name now uses the word "and", so it is spoken correctly at every symbol level.</li>
+		<li>Countdown and focus timers now stay accurate after sleep or when the computer is busy, and stop when plugins are reloaded.</li>
+		<li>A running timer or focus session is no longer replaced by a new one.</li>
+		<li>Health reminders are added only to announcements made on the hour.</li>
+		<li>Fixed Windows uptime after long periods without a restart, and wording such as "1 minute".</li>
+		<li>Repeated presses of the Test and Play Chime buttons are limited.</li>
+		<li>Settings are not opened on secure screens, and automatic announcement errors are logged.</li>
+		<li>Tested version updated to NVDA 2026.3.3.</li>
+	</ul>
 	<h3>What's New in Version 1.2.1</h3>
 	<ul>
 		<li><strong>Separate by Default &amp; Optional Combined Multi-Press Mode (<kbd>NVDA+Shift+T</kbd>):</strong> Repeated presses of <kbd>NVDA+Shift+T</kbd> now work in <strong>Separate Mode</strong> by default across all conditions—whether the bell is on or off, whether the ambient clock is running or off, and whether a countdown timer is active. On a 1x press, NVDA speaks only the current time; on a 2x quick press, it cancels any pending speech from the first press and speaks only the exact time with seconds; and on a 3x quick press, it speaks only the full day and date. Added a new checkbox in the Advanced tab—<em>Combine time, exact seconds, and date into one fluent announcement when pressing NVDA+Shift+T multiple times (2x speaks time + exact seconds; 3x speaks time + exact seconds + full date; leave unchecked to speak each press separately)</em>—so when checked, repeated presses merge previous items into one fluent announcement across all modes (2x speaks time + exact seconds together; 3x speaks time + exact seconds + full date together).</li>
@@ -287,7 +298,7 @@
 </section>
 
 <footer>
-	<p>Time &amp; Focus Announcer is released under the MIT License. See LICENSE.txt for the full text.</p>
+	<p>Time and Focus Announcer is released under the MIT License. See LICENSE.txt for the full text.</p>
 </footer>
 
 </body>
